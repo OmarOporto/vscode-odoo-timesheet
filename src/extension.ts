@@ -7,6 +7,7 @@ import {
   testConnectionCommand,
   type RuntimeInfo,
 } from './commands/connect';
+import { newTaskCommand } from './commands/createTask';
 import { diagnoseTasksCommand } from './commands/diagnose';
 import {
   setDayTargetCommand,
@@ -20,11 +21,13 @@ import {
   selectProjectCommand,
   unpinProjectCommand,
 } from './commands/projects';
+import { regenerateMcpTokenCommand, setupMcpCommand } from './commands/mcp';
 import { selectRepositoryCommand } from './commands/repository';
+import { McpController } from './mcp/controller';
 import { recordUrl } from './odoo/tasks';
 import { pluralize } from './util';
 import { CommitRegistry, REGISTRY_KEY } from './registry';
-import { OdooSession } from './state';
+import { OdooSession, readPinnedProject } from './state';
 import { RegisteredCommitDecorations } from './views/commitDecorations';
 import { CommitNode, CommitsTreeProvider } from './views/commitsTree';
 import { HolidayDecorations } from './views/hoursDecorations';
@@ -96,9 +99,17 @@ export function activate(context: vscode.ExtensionContext): void {
     log,
   };
 
+  // Servidor MCP para Claude Code. Al crear tareas o registrar horas desde ahí,
+  // las vistas se refrescan igual que si se hubiera hecho desde el panel.
+  const mcp = new McpController(context, session, log, {
+    tasks: () => tasksProvider.refresh(),
+    hours: () => hoursProvider.refresh(),
+  });
+
   context.subscriptions.push(
     log,
     session,
+    mcp,
     commitsProvider,
     tasksProvider,
     hoursProvider,
@@ -116,6 +127,12 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       if (event.affectsConfiguration('odooTimesheet.repositoryPath')) {
         syncCommitsHeader();
+      }
+      if (
+        event.affectsConfiguration('odooTimesheet.mcp.enabled') ||
+        event.affectsConfiguration('odooTimesheet.mcp.port')
+      ) {
+        void mcp.sync();
       }
       if (event.affectsConfiguration('odooTimesheet.markRegisteredCommits')) {
         decorations.refresh();
@@ -146,8 +163,19 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand('odooTimesheet.showLog', () => {
       logConfiguration(log, runtime);
+      log.info(mcp.describe());
       log.show();
     }),
+    vscode.commands.registerCommand('odooTimesheet.setupMcp', () => setupMcpCommand(mcp)),
+    vscode.commands.registerCommand('odooTimesheet.regenerateMcpToken', () =>
+      regenerateMcpTokenCommand(mcp),
+    ),
+    vscode.commands.registerCommand('odooTimesheet.newTask', (node?: unknown) =>
+      newTaskCommand(
+        { session, tasks: tasksProvider, log },
+        node instanceof ProjectNode ? node.project.id : readPinnedProject()?.id,
+      ),
+    ),
 
     vscode.commands.registerCommand('odooTimesheet.openSettings', () =>
       // El id sale del propio contexto: así no hay que mantener sincronizado el
@@ -313,6 +341,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void session.restore();
+  void mcp.sync();
 }
 
 export function deactivate(): void {

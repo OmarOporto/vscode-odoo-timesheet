@@ -17,13 +17,17 @@
     "odoo",
     "timesheet",
     "git",
-    "horas"
+    "horas",
+    "mcp",
+    "claude"
   ],
   "main": "./dist/extension.js",
   "extensionKind": [
     "workspace"
   ],
-  "activationEvents": [],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "contributes": {
     "viewsContainers": {
       "activitybar": [
@@ -197,6 +201,12 @@
         "category": "Odoo"
       },
       {
+        "command": "odooTimesheet.newTask",
+        "title": "Nueva tarea…",
+        "category": "Odoo",
+        "icon": "$(new-file)"
+      },
+      {
         "command": "odooTimesheet.logTime",
         "title": "Registrar horas…",
         "category": "Odoo",
@@ -227,6 +237,17 @@
         "command": "odooTimesheet.showLog",
         "title": "Mostrar registro de diagnóstico",
         "category": "Odoo"
+      },
+      {
+        "command": "odooTimesheet.setupMcp",
+        "title": "Conectar con Claude Code (MCP)",
+        "category": "Odoo",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "odooTimesheet.regenerateMcpToken",
+        "title": "Regenerar el token MCP",
+        "category": "Odoo"
       }
     ],
     "menus": {
@@ -252,14 +273,19 @@
           "group": "navigation@1"
         },
         {
+          "command": "odooTimesheet.newTask",
+          "when": "view == odooTimesheet.tasks && odooTimesheet.connected",
+          "group": "navigation@2"
+        },
+        {
           "command": "odooTimesheet.searchTasks",
           "when": "view == odooTimesheet.tasks",
-          "group": "navigation@2"
+          "group": "navigation@3"
         },
         {
           "command": "odooTimesheet.refreshTasks",
           "when": "view == odooTimesheet.tasks",
-          "group": "navigation@3"
+          "group": "navigation@4"
         },
         {
           "command": "odooTimesheet.refreshHours",
@@ -310,6 +336,16 @@
           "command": "odooTimesheet.showLog",
           "when": "view == odooTimesheet.tasks",
           "group": "9_odoo@3"
+        },
+        {
+          "command": "odooTimesheet.setupMcp",
+          "when": "view == odooTimesheet.tasks",
+          "group": "3_mcp@1"
+        },
+        {
+          "command": "odooTimesheet.regenerateMcpToken",
+          "when": "view == odooTimesheet.tasks",
+          "group": "3_mcp@2"
         }
       ],
       "view/item/context": [
@@ -327,6 +363,11 @@
           "command": "odooTimesheet.pinProject",
           "when": "view == odooTimesheet.tasks && viewItem == project",
           "group": "inline@2"
+        },
+        {
+          "command": "odooTimesheet.newTask",
+          "when": "view == odooTimesheet.tasks && viewItem == project",
+          "group": "inline@3"
         },
         {
           "command": "odooTimesheet.openInBrowser",
@@ -621,6 +662,18 @@
           "type": "boolean",
           "default": false,
           "markdownDescription": "**Inseguro.** Acepta certificados TLS no verificables. Actívalo solo para una instancia on-premise con certificado autofirmado en la que confíes."
+        },
+        "odooTimesheet.mcp.enabled": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Expone un servidor MCP en `127.0.0.1` para que **Claude Code** pueda buscar y crear tareas, y registrar o consultar horas, usando la sesión de esta extensión. Protegido con un token que se guarda en el almacén de secretos. Usa «Odoo: Conectar con Claude Code (MCP)» para activarlo y registrarlo."
+        },
+        "odooTimesheet.mcp.port": {
+          "type": "number",
+          "default": 47321,
+          "minimum": 1024,
+          "maximum": 65535,
+          "markdownDescription": "Puerto del servidor MCP. Si lo cambias, vuelve a ejecutar «Odoo: Conectar con Claude Code (MCP)»: la URL registrada en Claude Code lo incluye."
         }
       }
     }
@@ -629,7 +682,7 @@
     "build": "node esbuild.mjs --production",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "test": "node test/git.test.mjs && node test/odoo.test.mjs",
+    "test": "node test/git.test.mjs && node test/odoo.test.mjs && node test/mcp.test.mjs",
     "version": "node scripts/sync-display-name.mjs",
     "check": "npm run typecheck && npm run build && npm test",
     "vscode:prepublish": "npm run build",

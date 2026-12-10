@@ -86,6 +86,7 @@ El hook `version` de npm sincroniza `displayName` («Odoo Timesheet 0.1.2») den
    - buscas la tarea por nombre o número, **o creas una nueva** con `➕ Crear tarea nueva…`,
    - decides si va **una línea por día** o **una línea por commit**,
    - escribes las horas y confirmas la descripción.
+5. Para crear una tarea **sin registrar horas**, usa el botón de **nueva tarea** del panel (o el de cada proyecto): pide nombre y una descripción opcional.
 
 La tarea nueva se propone con la fecha del día y los mensajes de commit (`08/30 fix login redirect; add user guard`) y **se te asigna**, para que luego aparezca en el panel sin depender del filtro.
 
@@ -102,6 +103,36 @@ La descripción se propone con el **mensaje completo** de cada commit —título
 **La fecha** se pregunta solo cuando aporta algo: si todos los commits son de hoy, el paso se salta. Si prefieres no decidirlo cada vez, `odooTimesheet.lineDate` acepta `today` o `commit` y el diálogo desaparece.
 
 > Cuidado con una consecuencia: si eliges **una fecha única** para commits de varios días, el modo agrupado crea **una sola línea** con todo — dos líneas con la misma fecha y la misma tarea no aportarían nada. Con **la fecha del commit** sí se crea una línea por día.
+
+## Claude Code (MCP)
+
+La extensión puede exponer un **servidor MCP** para que Claude Code trabaje con tu Odoo usando la sesión que ya tienes abierta en VS Code: busca y **crea tareas**, registra horas y consulta lo que llevas imputado. Claude nunca ve tu API key.
+
+**Activarlo:** `Ctrl+Shift+P` → **«Odoo: Conectar con Claude Code (MCP)»** (también está en el menú `…` de la vista de tareas). Eso enciende `odooTimesheet.mcp.enabled` y te ofrece el comando que registra el servidor en Claude Code, para ejecutarlo en una terminal o copiarlo:
+
+```bash
+claude mcp add --transport http --scope user odoo-timesheet http://127.0.0.1:47321/mcp \
+  --header "Authorization: Bearer <tu-token>"
+```
+
+Se hace **una sola vez**. Después reinicia Claude Code (o revisa con `/mcp`) y pídele cosas como *«crea una tarea "Revisar login" en el proyecto DEV EQUIPO»* o *«¿cuántas horas llevo esta semana?»*.
+
+| Herramienta | Qué hace |
+|---|---|
+| `odoo_status` | Conexión, usuario y proyecto fijado |
+| `odoo_list_projects` | Proyectos con hojas de horas |
+| `odoo_search_tasks` | Busca tareas por nombre o número |
+| `odoo_create_task` | Crea una tarea (nombre, proyecto, descripción). Sin proyecto usa el fijado y, por defecto, te la asigna |
+| `odoo_log_time` | Registra horas sobre una tarea |
+| `odoo_get_hours` | Total, por día y líneas de un rango (por defecto, el mes en curso) |
+
+Lo que crea Claude aparece al momento en las vistas del panel.
+
+- **Seguridad.** Escucha solo en `127.0.0.1`, exige el token (guardado en el almacén de secretos de VS Code, como la API key) y rechaza peticiones de páginas web (`Origin`/`Host` que no sean locales). Si el token se filtra, **«Odoo: Regenerar el token MCP»** lo invalida y te da el comando nuevo.
+- **Varias ventanas.** Solo una ventana de VS Code puede atender el puerto; las demás esperan y toman el relevo si se cierra. Todas usan las mismas credenciales, así que da igual cuál responda.
+- **La extensión tiene que estar conectada a Odoo.** Si no, las herramientas responden pidiendo que conectes.
+- **WSL.** La extensión corre del lado de WSL y el puerto queda en el `localhost` de WSL, que Windows reenvía por defecto: Claude Code funciona desde cualquiera de los dos lados.
+- El puerto se cambia con `odooTimesheet.mcp.port`; después vuelve a registrar el servidor.
 
 ## Horas del mes
 
@@ -230,6 +261,8 @@ Bloque completo listo para pegar:
 | `odooTimesheet.projectId` | `0` | Proyecto fijado en el panel (`0` = todos) |
 | `odooTimesheet.projectName` | — | Nombre del proyecto fijado, solo informativo |
 | `odooTimesheet.allowInsecureTLS` | `false` | Acepta certificados no verificables (on-premise) |
+| `odooTimesheet.mcp.enabled` | `false` | Servidor MCP para Claude Code |
+| `odooTimesheet.mcp.port` | `47321` | Puerto del servidor MCP (solo `127.0.0.1`) |
 
 Al buscar una tarea por nombre, si no hay coincidencias entre las tuyas se reintenta sobre todas: es normal imputar horas a una tarea que no tienes asignada.
 
@@ -264,7 +297,7 @@ El comando también detecta tareas archivadas, proyectos con las hojas de horas 
 ## Tests
 
 ```bash
-npm test        # git contra un repositorio real + Odoo contra un servidor simulado
+npm test        # git contra un repositorio real + Odoo y MCP contra un servidor simulado
 npm run check   # typecheck + build + test
 ```
 
@@ -272,4 +305,6 @@ npm run check   # typecheck + build + test
 
 `test/odoo.test.mjs` levanta un servidor que imita a Odoo **por las dos APIs** y ejecuta las mismas aserciones de negocio contra ambos transportes, además de la forma exacta del cable (bearer, `X-Odoo-Database`, `vals_list`, orden de `execute_kw`), la detección y caída entre APIs, y el manejo de errores.
 
-Ninguno de los dos necesita credenciales reales.
+`test/mcp.test.mjs` habla con el servidor MCP como lo haría Claude Code (initialize, `tools/list`, `tools/call`) y comprueba el token, el rechazo de orígenes web y las seis herramientas contra el mismo Odoo simulado.
+
+Ninguno necesita credenciales reales.

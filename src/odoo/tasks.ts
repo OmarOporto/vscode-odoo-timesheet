@@ -150,6 +150,42 @@ export interface NewTask {
   name: string;
   projectId: number;
   assignToMe: boolean;
+  /** Texto plano. Se convierte a HTML porque `description` es un campo Html. */
+  description?: string;
+}
+
+/**
+ * `project.task.description` es Html en todas las versiones soportadas: el texto
+ * plano se escapa y los saltos de línea pasan a párrafos y `<br>`, o Odoo lo
+ * pintaría todo en una sola línea.
+ */
+export function plainTextToHtml(text: string): string {
+  const escaped = text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  return escaped
+    .split(/\r?\n\s*\r?\n/)
+    .map((paragraph) => paragraph.trim())
+    .filter(Boolean)
+    .map((paragraph) => `<p>${paragraph.replace(/\r?\n/g, '<br>')}</p>`)
+    .join('');
+}
+
+/** Lee una tarea por id con los mismos campos que una búsqueda. */
+export async function getTask(
+  client: OdooClient,
+  schema: OdooSchema,
+  id: number,
+): Promise<OdooTask | undefined> {
+  const [task] = await client.searchRead<OdooTask>(
+    'project.task',
+    [['id', '=', id]],
+    taskFields(schema),
+    { limit: 1 },
+  );
+  return task;
 }
 
 /**
@@ -168,6 +204,10 @@ export async function createTask(
     name: task.name,
     project_id: task.projectId,
   };
+  const description = task.description?.trim();
+  if (description) {
+    values.description = plainTextToHtml(description);
+  }
   if (task.assignToMe) {
     values[schema.assigneeField] =
       schema.assigneeField === 'user_ids'
@@ -182,12 +222,7 @@ export async function createTask(
     throw new OdooError('Odoo no devolvió el id de la tarea creada.', 'server');
   }
 
-  const [created] = await client.searchRead<OdooTask>(
-    'project.task',
-    [['id', '=', id]],
-    taskFields(schema),
-    { limit: 1 },
-  );
+  const created = await getTask(client, schema, id);
   if (!created) {
     throw new OdooError(
       `La tarea se creó (id ${id}) pero no se pudo volver a leer. Revísala en Odoo.`,

@@ -2,7 +2,6 @@ import * as vscode from 'vscode';
 import { groupByDay } from '../git/gitService';
 import type { Commit } from '../git/types';
 import {
-  createTask,
   projectOf,
   recordUrl,
   searchTasks,
@@ -30,6 +29,7 @@ import {
 import { CommitNode, DayNode, type CommitsTreeProvider } from '../views/commitsTree';
 import type { HoursTreeProvider } from '../views/hoursTree';
 import { ProjectNode, TaskNode, type TasksTreeProvider } from '../views/tasksTree';
+import { createTaskInteractively } from './createTask';
 import { pickProject } from './projects';
 
 export interface LogTimeDeps {
@@ -492,51 +492,6 @@ async function resolveLineDate(commits: Commit[]): Promise<LineDate | undefined>
   });
   const day = input === undefined ? undefined : parseIsoDay(input);
   return day ? { kind: 'fixed', day } : undefined;
-}
-
-async function createTaskInteractively(
-  deps: LogTimeDeps,
-  defaultName: string,
-  projectId: number | undefined,
-): Promise<OdooTask | undefined> {
-  const { session } = deps;
-
-  // Una tarea sin proyecto no puede recibir horas, así que aquí sí es obligatorio.
-  const targetProject =
-    projectId ??
-    (await pickProject(session, { title: 'Proyecto de la tarea nueva', includeAll: false }))?.id;
-  if (targetProject === undefined) {
-    return undefined;
-  }
-
-  const name = await vscode.window.showInputBox({
-    title: 'Nombre de la tarea nueva',
-    prompt: 'Se creará en Odoo antes de registrar las horas',
-    value: defaultName,
-    ignoreFocusOut: true,
-    validateInput: (value) => (value.trim() ? undefined : 'La tarea necesita un nombre.'),
-  });
-  if (name === undefined) {
-    return undefined;
-  }
-
-  const { client, schema } = session.requireConnection();
-  const assignToMe = vscode.workspace
-    .getConfiguration('odooTimesheet')
-    .get<boolean>('assignNewTasksToMe', true);
-
-  const task = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: 'Creando la tarea en Odoo…' },
-    () => createTask(client, schema, { name: name.trim(), projectId: targetProject, assignToMe }),
-  );
-
-  deps.log.info(
-    `Tarea #${task.id} «${task.name}» creada en el proyecto ${targetProject}${
-      assignToMe ? ' y asignada a ti' : ''
-    }`,
-  );
-  deps.tasks.refresh();
-  return task;
 }
 
 interface ModeItem extends vscode.QuickPickItem {

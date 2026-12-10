@@ -310,6 +310,7 @@ export function createOdooServer() {
         const task = {
           id: state.nextTaskId++,
           name: values.name,
+          description: values.description ?? false,
           project_id: found ? [found.id, found.name] : false,
           stage_id: [1, 'Nuevo'],
           user_ids: values.user_ids ? assignees : [],

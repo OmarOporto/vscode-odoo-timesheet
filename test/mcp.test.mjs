@@ -76,7 +76,8 @@ const tools = odooTools({
 // --- Servidor MCP -------------------------------------------------------------
 const TOKEN = 'secreto-de-prueba';
 const handler = new McpHandler({ name: 'odoo-timesheet', version: 'test' }, tools, SERVER_INSTRUCTIONS);
-const mcp = createMcpHttpServer(handler, { token: TOKEN });
+let currentToken = TOKEN;
+const mcp = createMcpHttpServer(handler, { token: async () => currentToken });
 await new Promise((resolve) => mcp.listen(0, '127.0.0.1', resolve));
 const mcpUrl = `http://127.0.0.1:${mcp.address().port}/mcp`;
 
@@ -134,6 +135,20 @@ async function callOk(name, args) {
     request.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }));
   });
   assert.equal(rebindingStatus, 403, 'un Host que no es loopback delata DNS rebinding');
+  // El token se lee en cada petición: cambiarlo surte efecto sin reiniciar.
+  currentToken = 'token-nuevo';
+  assert.equal((await post({ jsonrpc: '2.0', id: 1, method: 'ping' })).status, 401);
+  assert.equal(
+    (await post({ jsonrpc: '2.0', id: 1, method: 'ping' }, { Authorization: 'Bearer token-nuevo' })).status,
+    200,
+  );
+  currentToken = undefined;
+  assert.equal(
+    (await post({ jsonrpc: '2.0', id: 1, method: 'ping' }, { Authorization: 'Bearer ' })).status,
+    401,
+    'sin token guardado no entra nadie, ni con la cabecera vacía',
+  );
+  currentToken = TOKEN;
   const get = await fetch(mcpUrl, { headers: { Authorization: `Bearer ${TOKEN}` } });
   assert.equal(get.status, 405);
   const wrongPath = await fetch(mcpUrl.replace('/mcp', '/otra'), { method: 'POST' });

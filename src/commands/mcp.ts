@@ -17,7 +17,7 @@ export async function setupMcpCommand(mcp: McpController): Promise<void> {
   }
   await mcp.sync();
 
-  const command = await mcp.setupCommand();
+  const commands = await mcp.setupCommands();
   const action = await vscode.window.showInformationMessage(
     `${mcp.describe()}. Para que Claude Code lo use, registra el servidor una vez con «claude mcp add». ` +
       'El comando lleva tu token: no lo compartas.',
@@ -25,7 +25,7 @@ export async function setupMcpCommand(mcp: McpController): Promise<void> {
     RUN,
     COPY,
   );
-  await deliver(command, action);
+  await deliver(commands, action);
 }
 
 export async function regenerateMcpTokenCommand(mcp: McpController): Promise<void> {
@@ -43,18 +43,21 @@ export async function regenerateMcpTokenCommand(mcp: McpController): Promise<voi
     RUN,
     COPY,
   );
-  await deliver(await mcp.setupCommand(), action);
+  await deliver(await mcp.setupCommands(), action);
 }
 
-async function deliver(command: string, action: string | undefined): Promise<void> {
+async function deliver(commands: string[], action: string | undefined): Promise<void> {
   if (action === COPY) {
-    await vscode.env.clipboard.writeText(command);
+    // Una por línea: al pegarlas en una terminal se ejecutan en orden.
+    await vscode.env.clipboard.writeText(commands.join('\n'));
     void vscode.window.showInformationMessage(
       'Comando copiado. Pégalo en una terminal y reinicia Claude Code (o usa /mcp) para que lo cargue.',
     );
   } else if (action === RUN) {
     const terminal = vscode.window.createTerminal({ name: 'Claude Code · MCP' });
     terminal.show();
-    terminal.sendText(command);
+    for (const command of commands) {
+      terminal.sendText(command);
+    }
   }
 }

@@ -37,6 +37,8 @@ export class McpController implements vscode.Disposable {
   private server: http.Server | undefined;
   private retry: NodeJS.Timeout | undefined;
   private state: McpState = { kind: 'stopped' };
+  private pendingToken: Promise<string> | undefined;
+  private queue: Promise<void> = Promise.resolve();
   private readonly version: string;
 
   constructor(
@@ -73,38 +75,69 @@ export class McpController implements vscode.Disposable {
     }
   }
 
-  /** Token compartido por todas las ventanas: vive en SecretStorage. */
-  async token(): Promise<string> {
-    const stored = await this.context.secrets.get(TOKEN_KEY);
-    if (stored) {
-      return stored;
-    }
-    const fresh = randomBytes(24).toString('base64url');
-    await this.context.secrets.store(TOKEN_KEY, fresh);
-    return fresh;
+  /**
+   * Token compartido por todas las ventanas: vive en SecretStorage. La creación
+   * se comparte entre llamadas simultáneas: sin eso, dos llamadas a la vez
+   * generaban dos tokens distintos y el servidor se quedaba con el que no era.
+   */
+  token(): Promise<string> {
+    this.pendingToken ??= (async () => {
+      const stored = await this.context.secrets.get(TOKEN_KEY);
+      if (stored) {
+        return stored;
+      }
+      const fresh = randomBytes(24).toString('base64url');
+      await this.context.secrets.store(TOKEN_KEY, fresh);
+      return fresh;
+    })().finally(() => {
+      this.pendingToken = undefined;
+    });
+    return this.pendingToken;
   }
 
   async regenerateToken(): Promise<string> {
     const fresh = randomBytes(24).toString('base64url');
     await this.context.secrets.store(TOKEN_KEY, fresh);
-    await this.restart();
+    // No hace falta reiniciar: el servidor lee el token en cada petición.
     return fresh;
   }
 
-  /** Comando para registrar el servidor en Claude Code, a nivel de usuario. */
-  async setupCommand(): Promise<string> {
+  /**
+   * Comandos para registrar el servidor en Claude Code, a nivel de usuario. Van
+   * en líneas separadas porque no hay un separador común a todos los shells
+   * (`;` no existe en cmd.exe). El `remove` falla sin consecuencias si no
+   * estaba registrado, y evita el error de nombre repetido al volver a hacerlo.
+   *
+   * En Windows, salvo que la terminal sea un bash (Git Bash), se pasa por
+   * `cmd /c`: PowerShell se niega a ejecutar el `claude.ps1` que instala npm si
+   * la política de ejecución lo prohíbe, y cmd resuelve igual `claude.cmd` que
+   * el `claude.exe` del instalador nativo. En Linux y en WSL la extensión corre
+   * del lado Linux y la terminal es la suya, así que va `claude` a secas.
+   */
+  async setupCommands(): Promise<string[]> {
     const token = await this.token();
-    // `;` separa comandos igual en PowerShell que en bash. El `remove` falla sin
-    // consecuencias si no estaba registrado, y evita el error de nombre repetido.
-    return (
-      `claude mcp remove ${MCP_SERVER_NAME} --scope user; ` +
-      `claude mcp add --transport http --scope user ${MCP_SERVER_NAME} ${this.url} ` +
-      `--header "Authorization: Bearer ${token}"`
-    );
+    const claude = needsCmdWrapper() ? 'cmd /c claude' : 'claude';
+    return [
+      `${claude} mcp remove ${MCP_SERVER_NAME} --scope user`,
+      `${claude} mcp add --transport http --scope user ${MCP_SERVER_NAME} ${this.url} ` +
+        `--header "Authorization: Bearer ${token}"`,
+    ];
   }
 
-  /** Aplica la configuración actual: arranca, para o reinicia. */
-  async sync(): Promise<void> {
+  /**
+   * Aplica la configuración actual: arranca, para o reinicia. Las llamadas se
+   * encolan: activar el ajuste dispara a la vez el evento de configuración y
+   * el propio comando, y dos arranques solapados se pisaban.
+   */
+  sync(): Promise<void> {
+    const run = this.queue.then(() => this.applyConfig());
+    this.queue = run.catch((error: unknown) => {
+      this.log.error(`Servidor MCP: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    return run;
+  }
+
+  private async applyConfig(): Promise<void> {
     if (!this.enabled) {
       await this.stop();
       return;
@@ -112,14 +145,8 @@ export class McpController implements vscode.Disposable {
     if (this.state.kind === 'listening' && this.state.port === this.port) {
       return;
     }
-    await this.restart();
-  }
-
-  async restart(): Promise<void> {
     await this.stop();
-    if (this.enabled) {
-      await this.start();
-    }
+    await this.start();
   }
 
   private async start(): Promise<void> {
@@ -144,8 +171,11 @@ export class McpController implements vscode.Disposable {
       }),
       SERVER_INSTRUCTIONS,
     );
+    // Se asegura de que exista antes de escuchar; luego se lee en cada petición,
+    // así otra ventana o «Regenerar» pueden cambiarlo sin reiniciar nada.
+    await this.token();
     const server = createMcpHttpServer(handler, {
-      token: await this.token(),
+      token: () => Promise.resolve(this.context.secrets.get(TOKEN_KEY)),
       log: (message) => this.log.warn(message),
     });
 
@@ -176,8 +206,8 @@ export class McpController implements vscode.Disposable {
   private scheduleRetry(): void {
     this.retry = setTimeout(() => {
       this.retry = undefined;
-      if (this.enabled && this.state.kind === 'busy') {
-        void this.start();
+      if (this.state.kind === 'busy') {
+        void this.sync();
       }
     }, RETRY_MS);
   }
@@ -203,4 +233,12 @@ export class McpController implements vscode.Disposable {
   dispose(): void {
     void this.stop();
   }
+}
+
+function needsCmdWrapper(): boolean {
+  if (process.platform !== 'win32') {
+    return false;
+  }
+  const shell = (vscode.env.shell || '').toLowerCase();
+  return !/(bash|zsh|sh)(\.exe)?$/.test(shell);
 }

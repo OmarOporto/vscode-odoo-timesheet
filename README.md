@@ -115,6 +115,8 @@ claude mcp add --transport http --scope user odoo-timesheet http://127.0.0.1:473
   --header "Authorization: Bearer <tu-token>"
 ```
 
+En Windows el comando sale como `cmd /c claude …`: así no lo bloquea la política de ejecución de PowerShell (que impide cargar el `claude.ps1` de npm) y sirve tanto para la instalación de npm como para la nativa. En WSL y Linux sale como `claude …` y se ejecuta en la terminal de ese lado, que es donde corre Claude Code en esa ventana.
+
 Se hace **una sola vez**. Después reinicia Claude Code (o revisa con `/mcp`) y pídele cosas como *«crea una tarea "Revisar login" en el proyecto DEV EQUIPO»* o *«¿cuántas horas llevo esta semana?»*.
 
 | Herramienta | Qué hace |

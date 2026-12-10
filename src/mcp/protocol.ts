@@ -148,8 +148,12 @@ export class McpHandler {
 }
 
 export interface McpHttpOptions {
-  /** Token que el cliente debe mandar como `Authorization: Bearer <token>`. */
-  token: string;
+  /**
+   * Token que el cliente debe mandar como `Authorization: Bearer <token>`. Es
+   * una función y se consulta en cada petición: el token vive fuera del
+   * servidor (SecretStorage) y puede cambiar sin reiniciarlo.
+   */
+  token: () => Promise<string | undefined>;
   log?: (message: string) => void;
 }
 
@@ -160,7 +164,6 @@ export interface McpHttpOptions {
  * DNS rebinding).
  */
 export function createMcpHttpServer(handler: McpHandler, options: McpHttpOptions): http.Server {
-  const expected = Buffer.from(`Bearer ${options.token}`);
   const log = options.log ?? (() => undefined);
 
   return http.createServer((req, res) => {
@@ -184,8 +187,10 @@ export function createMcpHttpServer(handler: McpHandler, options: McpHttpOptions
       sendJson(res, 403, failure(null, -32600, 'Origen no permitido.'));
       return;
     }
+    const token = await options.token();
+    const expected = Buffer.from(`Bearer ${token ?? ''}`);
     const provided = Buffer.from(req.headers.authorization ?? '');
-    if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+    if (!token || provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
       log('Petición MCP rechazada: token ausente o incorrecto.');
       sendJson(res, 401, failure(null, -32600, 'Token ausente o incorrecto.'));
       return;

@@ -248,7 +248,8 @@ async function pickCommits(
       items.push({
         label: commit.subject || '(sin mensaje)',
         description: registered
-          ? `${commit.time} · ${commit.shortHash} · ✓ registrado (${formatHours(registered.hours)})`
+          ? `${commit.time} · ${commit.shortHash} · ✓ registrado` +
+            (registered.hours > 0 ? ` (${formatHours(registered.hours)})` : '')
           : `${commit.time} · ${commit.shortHash}`,
         detail: commit.body ? truncate(commit.body.replace(/\s+/g, ' '), 120) : undefined,
         picked: preselectedHashes.has(commit.hash),

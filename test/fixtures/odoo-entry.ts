@@ -34,4 +34,4 @@ export {
 // hours.ts tampoco importa `vscode`: la agregación se prueba sin servidor.
 export { summarizeMonth, progressBar } from '../../src/hours';
 // registry.ts no importa `vscode`: se puede empaquetar sin stub.
-export { CommitRegistry, pruneRegistry, REGISTRY_KEY } from '../../src/registry';
+export { CommitRegistry, pruneRegistry, resolveCommitRefs, REGISTRY_KEY } from '../../src/registry';

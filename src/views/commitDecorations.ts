@@ -38,7 +38,10 @@ export class RegisteredCommitDecorations
       // El badge admite como mucho dos caracteres.
       badge: '✓',
       color: new vscode.ThemeColor('gitDecoration.addedResourceForeground'),
-      tooltip: `Ya registrado: ${formatHours(info.hours)} en «${truncate(info.taskName, 40)}» el ${info.day}`,
+      // Las marcas hechas a mano por MCP pueden no llevar horas ni fecha.
+      tooltip:
+        `Ya registrado: ${info.hours > 0 ? `${formatHours(info.hours)} en ` : 'en '}` +
+        `«${truncate(info.taskName, 40)}»${info.day ? ` el ${info.day}` : ''}`,
     };
   }
 

@@ -125,7 +125,8 @@ Se hace **una sola vez**. Después reinicia Claude Code (o revisa con `/mcp`) y 
 | `odoo_list_projects` | Proyectos con hojas de horas |
 | `odoo_search_tasks` | Busca tareas por nombre o número |
 | `odoo_create_task` | Crea una tarea (nombre, proyecto, descripción). Sin proyecto usa el fijado y, por defecto, te la asigna |
-| `odoo_log_time` | Registra horas sobre una tarea |
+| `odoo_log_time` | Registra horas sobre una tarea. Si le pasas los commits que cubre (`commits`, hashes completos o abreviados), los marca como registrados en el panel, igual que el flujo del panel |
+| `odoo_mark_commits` | Marca commits como registrados en el panel **sin crear horas**: para los que ya están imputados pero siguen saliendo como pendientes |
 | `odoo_get_hours` | Total, por día y líneas de un rango (por defecto, el mes en curso) |
 
 Lo que crea Claude aparece al momento en las vistas del panel.

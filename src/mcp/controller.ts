@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import type { TaskOrder, TaskScope } from '../odoo/tasks';
 import { readPinnedProject, type OdooSession } from '../state';
 import { createMcpHttpServer, McpHandler, MCP_PATH } from './protocol';
-import { odooTools, SERVER_INSTRUCTIONS } from './tools';
+import { odooTools, SERVER_INSTRUCTIONS, type CommitMarkInfo } from './tools';
 
 const TOKEN_KEY = 'odooTimesheet.mcpToken';
 /** Nombre con el que se registra el servidor en Claude Code. */
@@ -22,6 +22,8 @@ type McpState =
 export interface McpRefreshers {
   tasks(): void;
   hours(): void;
+  /** Marca commits como registrados en el panel (ver `ToolContext.markCommits`). */
+  markCommits(refs: string[], info: CommitMarkInfo): Promise<{ marked: string[]; unknown: string[] }>;
 }
 
 /**
@@ -168,6 +170,7 @@ export class McpController implements vscode.Disposable {
         },
         changed: (what) => (what === 'tasks' ? this.refresh.tasks() : this.refresh.hours()),
         log: (message) => this.log.info(message),
+        markCommits: (refs, info) => this.refresh.markCommits(refs, info),
       }),
       SERVER_INSTRUCTIONS,
     );

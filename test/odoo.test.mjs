@@ -57,6 +57,7 @@ const {
   weekdayOf,
   CommitRegistry,
   pruneRegistry,
+  resolveCommitRefs,
   REGISTRY_KEY,
 } = require(path.join(TMP, 'odoo.cjs'));
 
@@ -446,6 +447,26 @@ const info = (overrides = {}) => ({
 
   await registry.clear();
   assert.equal(registry.size, 0);
+}
+
+{
+  // Lo que escribe otra ventana sobre el mismo almacén se ve sin recargar.
+  const store = fakeStore();
+  const mine = new CommitRegistry(store);
+  const other = new CommitRegistry(store);
+  await other.record([{ hash: 'ddd', info: info() }]);
+  assert.equal(mine.isRegistered('ddd'), true, 'el registro no guarda una copia vieja');
+}
+
+{
+  // Referencias del cliente MCP: abreviadas contra el panel, completas tal cual.
+  const full = 'a'.repeat(40);
+  const known = ['abc1234' + '0'.repeat(33), 'abd9999' + '0'.repeat(33), 'fff0000' + '1'.repeat(33)];
+  assert.deepEqual(resolveCommitRefs(['ABC1', 'fff0', full, 'ab', 'zzzz', 'eeee'], known), {
+    resolved: [known[0], known[2], full],
+    unknown: ['ab', 'zzzz', 'eeee'],
+  });
+  // `ab` es ambiguo (abc… y abd…): no se adivina.
 }
 
 {

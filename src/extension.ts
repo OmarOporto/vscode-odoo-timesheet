@@ -26,7 +26,7 @@ import { selectRepositoryCommand } from './commands/repository';
 import { McpController } from './mcp/controller';
 import { recordUrl } from './odoo/tasks';
 import { pluralize } from './util';
-import { CommitRegistry, REGISTRY_KEY } from './registry';
+import { CommitRegistry, REGISTRY_KEY, resolveCommitRefs } from './registry';
 import { OdooSession, readPinnedProject } from './state';
 import { RegisteredCommitDecorations } from './views/commitDecorations';
 import { CommitNode, CommitsTreeProvider } from './views/commitsTree';
@@ -104,6 +104,21 @@ export function activate(context: vscode.ExtensionContext): void {
   const mcp = new McpController(context, session, log, {
     tasks: () => tasksProvider.refresh(),
     hours: () => hoursProvider.refresh(),
+    // Lo mismo que hace el panel tras registrar horas, para que una línea
+    // creada desde Claude Code no deje sus commits como pendientes.
+    markCommits: async (refs, info) => {
+      const known = (await commitsProvider.getCommits()).map((commit) => commit.hash);
+      const { resolved, unknown } = resolveCommitRefs(refs, known);
+      const at = new Date().toISOString();
+      await registry.record(resolved.map((hash) => ({ hash, info: { ...info, at } })));
+      log.info(
+        `MCP: marcados ${resolved.length} commits como registrados (${registry.size} en total)` +
+          (unknown.length > 0 ? `; sin reconocer: ${unknown.join(', ')}` : ''),
+      );
+      decorations.refresh(resolved);
+      commitsProvider.redraw();
+      return { marked: resolved, unknown };
+    },
   });
 
   context.subscriptions.push(
@@ -120,6 +135,15 @@ export function activate(context: vscode.ExtensionContext): void {
     holidayDecorations,
     vscode.window.registerFileDecorationProvider(decorations),
     vscode.window.registerFileDecorationProvider(holidayDecorations),
+
+    // El servidor MCP lo atiende una sola ventana: si fue otra la que marcó
+    // commits, esta los repinta al volver a ella.
+    vscode.window.onDidChangeWindowState((state) => {
+      if (state.focused) {
+        decorations.refresh();
+        commitsProvider.redraw();
+      }
+    }),
 
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('odooTimesheet.projectId')) {

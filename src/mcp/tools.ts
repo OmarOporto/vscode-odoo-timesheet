@@ -20,6 +20,7 @@ import {
 } from '../odoo/tasks';
 import { createTimesheetLines, hoursDomain } from '../odoo/timesheets';
 import { currentMonth, monthRange, parseIsoDay, round2, todayLocalDay } from '../util';
+import { COMMIT_REF } from '../registry';
 import { ToolError, type McpTool } from './protocol';
 
 export interface ToolConnection {
@@ -42,7 +43,25 @@ export interface ToolContext {
   /** Avisa a la extensión de que algo cambió en Odoo, para refrescar las vistas. */
   changed(what: 'tasks' | 'hours'): void;
   log(message: string): void;
+  /**
+   * Marca commits como ya registrados en el panel, igual que el flujo del
+   * panel. Recibe hashes completos o abreviados; devuelve los completos que
+   * marcó y las referencias que no reconoció. Sin él (tests), no se marca nada.
+   */
+  markCommits?(refs: string[], info: CommitMarkInfo): Promise<{ marked: string[]; unknown: string[] }>;
 }
+
+export interface CommitMarkInfo {
+  taskId: number;
+  taskName: string;
+  /** `0` si no se sabe. */
+  hours: number;
+  /** Fecha de la línea, `YYYY-MM-DD`; vacía si no se sabe. */
+  day: string;
+}
+
+/** Tope de commits por línea: más es casi seguro un error del cliente. */
+const MAX_COMMITS = 200;
 
 const SCOPES: TaskScope[] = ['mine', 'assigned', 'timesheet', 'all'];
 
@@ -54,7 +73,9 @@ export const SERVER_INSTRUCTIONS =
   'sesión de la extensión Odoo Timesheet de VS Code. Antes de crear una tarea, busca si ya ' +
   'existe con odoo_search_tasks. Si no sabes el proyecto, usa odoo_list_projects o deja que ' +
   'se use el proyecto fijado (ver odoo_status). Confirma con el usuario las horas antes de ' +
-  'registrarlas con odoo_log_time: quedan en su hoja de horas.';
+  'registrarlas con odoo_log_time: quedan en su hoja de horas. Si las horas salen de commits ' +
+  'de git, pásalos en commits para que el panel los marque como ya registrados. Para commits cuyas ' +
+  'horas ya están en Odoo pero el panel muestra como pendientes, usa odoo_mark_commits, que no crea horas.';
 
 export function odooTools(ctx: ToolContext): McpTool[] {
   const require = (): ToolConnection => {
@@ -228,7 +249,8 @@ export function odooTools(ctx: ToolContext): McpTool[] {
       name: 'odoo_log_time',
       title: 'Registrar horas en una tarea',
       description:
-        'Crea una línea en la hoja de horas del usuario sobre una tarea de Odoo. Confirma antes con el usuario las horas y la descripción.',
+        'Crea una línea en la hoja de horas del usuario sobre una tarea de Odoo. Confirma antes con el usuario las horas y la descripción. ' +
+        'Si la línea cubre commits de git, pásalos en commits: el panel de la extensión los marcará como ya registrados, igual que cuando se registra desde el panel.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -236,6 +258,12 @@ export function odooTools(ctx: ToolContext): McpTool[] {
           hours: { type: 'number', exclusiveMinimum: 0, maximum: 24, description: 'Horas decimales, p. ej. 1.5.' },
           description: { type: 'string', minLength: 1, description: 'Qué se hizo.' },
           date: { type: 'string', description: 'Fecha YYYY-MM-DD. Por defecto, hoy.' },
+          commits: {
+            type: 'array',
+            items: { type: 'string', pattern: '^[0-9a-fA-F]{4,40}$' },
+            maxItems: MAX_COMMITS,
+            description: 'Hashes (completos o abreviados) de los commits que cubre esta línea, para marcarlos como registrados en el panel.',
+          },
         },
         required: ['task_id', 'hours', 'description'],
         additionalProperties: false,
@@ -260,6 +288,7 @@ export function odooTools(ctx: ToolContext): McpTool[] {
         if (!date) {
           throw new ToolError('date debe ser una fecha real en formato YYYY-MM-DD.');
         }
+        const commits = optionalCommitRefs(args, 'commits');
 
         const task = await getTask(connection.client, connection.schema, taskId);
         if (!task) {
@@ -277,11 +306,113 @@ export function odooTools(ctx: ToolContext): McpTool[] {
         ctx.log(`MCP: ${round2(hours)} h registradas el ${date} en la tarea #${taskId} «${task.name}»`);
         ctx.changed('hours');
         ctx.changed('tasks');
+
+        // Solo después de que Odoo confirme la línea, como en el panel. Si marcar
+        // falla, la línea ya existe: se informa, pero la llamada no es un error,
+        // o el cliente la repetiría y duplicaría las horas.
+        let marking: { marked: string[]; unknown: string[]; error?: string } | undefined;
+        if (commits.length > 0) {
+          if (!ctx.markCommits) {
+            marking = { marked: [], unknown: commits, error: 'Esta sesión no puede marcar commits.' };
+          } else {
+            try {
+              marking = await ctx.markCommits(commits, {
+                taskId,
+                taskName: task.name,
+                hours: round2(hours),
+                day: date,
+              });
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              ctx.log(`MCP: no se pudieron marcar los commits: ${message}`);
+              marking = { marked: [], unknown: commits, error: message };
+            }
+          }
+        }
+
         return {
           created: true,
           line_id: lineId ?? null,
           date,
           hours: round2(hours),
+          task: describeTask(connection, task),
+          ...(marking
+            ? {
+                commits_marked: marking.marked,
+                commits_not_found: marking.unknown,
+                ...(marking.error ? { commits_error: marking.error } : {}),
+              }
+            : {}),
+        };
+      },
+    },
+
+    {
+      name: 'odoo_mark_commits',
+      title: 'Marcar commits como registrados',
+      description:
+        'Marca commits de git como ya registrados en el panel de la extensión, SIN crear horas en Odoo. ' +
+        'Sirve para commits cuyas horas ya están imputadas (p. ej. registradas antes por MCP sin pasar commits) ' +
+        'y que el panel sigue mostrando como pendientes. Para registrar horas nuevas usa odoo_log_time con commits.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          commits: {
+            type: 'array',
+            items: { type: 'string', pattern: '^[0-9a-fA-F]{4,40}$' },
+            minItems: 1,
+            maxItems: MAX_COMMITS,
+            description: 'Hashes (completos o abreviados) de los commits a marcar.',
+          },
+          task_id: { type: 'integer', description: 'Tarea en la que están imputadas sus horas; se muestra en la marca.' },
+          hours: {
+            type: 'number',
+            exclusiveMinimum: 0,
+            maximum: 24,
+            description: 'Horas de la línea que los cubre, solo para mostrarlas. Opcional.',
+          },
+          date: { type: 'string', description: 'Fecha YYYY-MM-DD de esa línea, solo para mostrarla. Opcional.' },
+        },
+        required: ['commits', 'task_id'],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      run: async (args) => {
+        const connection = require();
+        const commits = optionalCommitRefs(args, 'commits');
+        if (commits.length === 0) {
+          throw new ToolError('Indica al menos un commit (commits).');
+        }
+        const taskId = optionalInteger(args, 'task_id', 1);
+        if (taskId === undefined) {
+          throw new ToolError('Falta task_id.');
+        }
+        const hours = args.hours;
+        if (hours !== undefined && hours !== null &&
+          (typeof hours !== 'number' || !Number.isFinite(hours) || hours <= 0 || hours > 24)) {
+          throw new ToolError('hours debe ser un número mayor que 0 y como mucho 24.');
+        }
+        const date = parseDateArg(args, 'date');
+        if (!ctx.markCommits) {
+          throw new ToolError('Esta sesión no puede marcar commits.');
+        }
+
+        const task = await getTask(connection.client, connection.schema, taskId);
+        if (!task) {
+          throw new ToolError(`No existe la tarea #${taskId}, o el usuario no puede verla.`);
+        }
+
+        const { marked, unknown } = await ctx.markCommits(commits, {
+          taskId,
+          taskName: task.name,
+          hours: typeof hours === 'number' ? round2(hours) : 0,
+          day: date ?? '',
+        });
+        ctx.log(`MCP: ${marked.length} commits marcados a mano como registrados en la tarea #${taskId}`);
+        return {
+          marked: marked.length > 0,
+          commits_marked: marked,
+          commits_not_found: unknown,
           task: describeTask(connection, task),
         };
       },
@@ -385,6 +516,23 @@ function optionalBoolean(args: Record<string, unknown>, key: string): boolean | 
     throw new ToolError(`${key} debe ser true o false.`);
   }
   return value;
+}
+
+function optionalCommitRefs(args: Record<string, unknown>, key: string): string[] {
+  const value = args[key];
+  if (value === undefined || value === null) {
+    return [];
+  }
+  if (
+    !Array.isArray(value) ||
+    value.length > MAX_COMMITS ||
+    !value.every((item) => typeof item === 'string' && COMMIT_REF.test(item.trim()))
+  ) {
+    throw new ToolError(
+      `${key} debe ser una lista de hasta ${MAX_COMMITS} hashes de git (de 4 a 40 caracteres hexadecimales).`,
+    );
+  }
+  return [...new Set(value.map((item: string) => item.trim().toLowerCase()))];
 }
 
 function parseDateArg(args: Record<string, unknown>, key: string): string | undefined {

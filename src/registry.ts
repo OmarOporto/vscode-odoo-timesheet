@@ -12,8 +12,9 @@
 export interface RegisteredCommit {
   taskId: number;
   taskName: string;
+  /** `0` si no se sabe: marcas hechas a mano con `odoo_mark_commits`. */
   hours: number;
-  /** Fecha de la línea de horas, `YYYY-MM-DD`. */
+  /** Fecha de la línea de horas, `YYYY-MM-DD`; vacía si no se sabe. */
   day: string;
   /** Cuándo se registró, ISO. Es lo que decide qué se poda. */
   at: string;
@@ -57,11 +58,15 @@ export function pruneRegistry(map: RegistryMap, max: number = MAX_ENTRIES): Regi
 }
 
 export class CommitRegistry {
-  private entries: RegistryMap;
+  constructor(private readonly store: RegistryStore) {}
 
-  constructor(private readonly store: RegistryStore) {
-    // Copia propia: lo que devuelve el almacén no debe mutarse en sitio.
-    this.entries = { ...store.get<RegistryMap>(REGISTRY_KEY, {}) };
+  /**
+   * Se lee del almacén en cada consulta, sin copia en memoria: el servidor MCP
+   * lo atiende una sola ventana de VS Code, y las marcas que deja tienen que
+   * verse también en las demás, que comparten `globalState` con ella.
+   */
+  private get entries(): RegistryMap {
+    return this.store.get<RegistryMap>(REGISTRY_KEY, {});
   }
 
   get size(): number {
@@ -80,12 +85,12 @@ export class CommitRegistry {
     if (entries.length === 0) {
       return;
     }
+    // Copia propia: lo que devuelve el almacén no debe mutarse en sitio.
     const next: RegistryMap = { ...this.entries };
     for (const { hash, info } of entries) {
       next[hash] = info;
     }
-    this.entries = pruneRegistry(next);
-    await this.store.update(REGISTRY_KEY, this.entries);
+    await this.store.update(REGISTRY_KEY, pruneRegistry(next));
   }
 
   async forget(hashes: string[]): Promise<void> {
@@ -100,12 +105,42 @@ export class CommitRegistry {
     if (!changed) {
       return;
     }
-    this.entries = next;
-    await this.store.update(REGISTRY_KEY, this.entries);
+    await this.store.update(REGISTRY_KEY, next);
   }
 
   async clear(): Promise<void> {
-    this.entries = {};
-    await this.store.update(REGISTRY_KEY, this.entries);
+    await this.store.update(REGISTRY_KEY, {});
   }
+}
+
+/** Un hash de git, completo o abreviado (como mínimo 4 caracteres, como `git`). */
+export const COMMIT_REF = /^[0-9a-f]{4,40}$/i;
+
+/**
+ * Traduce las referencias que manda el cliente MCP (hashes completos o
+ * abreviados) a los hashes completos que usa el registro.
+ *
+ * Una abreviatura se resuelve contra los commits que conoce el panel; si no
+ * encaja con ninguno, o encaja con varios, no se adivina. Un hash completo se
+ * acepta aunque el panel no lo tenga cargado (p. ej. queda fuera de
+ * `daysBack`): marcarlo no hace daño y aparecerá en cuanto entre en el rango.
+ */
+export function resolveCommitRefs(
+  refs: string[],
+  known: string[],
+): { resolved: string[]; unknown: string[] } {
+  const resolved = new Set<string>();
+  const unknown: string[] = [];
+  for (const raw of refs) {
+    const ref = raw.trim().toLowerCase();
+    const matches = known.filter((hash) => hash.toLowerCase().startsWith(ref));
+    if (matches.length === 1) {
+      resolved.add(matches[0]);
+    } else if (matches.length === 0 && ref.length === 40 && COMMIT_REF.test(ref)) {
+      resolved.add(ref);
+    } else {
+      unknown.push(raw);
+    }
+  }
+  return { resolved: [...resolved], unknown };
 }

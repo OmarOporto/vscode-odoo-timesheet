@@ -59,6 +59,8 @@ const schema = await detectSchema(client, silent);
 let connection = { client, schema };
 let pinnedProject;
 const changes = [];
+const markCalls = [];
+let markFails = false;
 const tools = odooTools({
   connection: () => connection,
   employeeId: () => resolveEmployeeId(client),
@@ -71,6 +73,13 @@ const tools = odooTools({
   }),
   changed: (what) => changes.push(what),
   log: silent,
+  markCommits: async (refs, info) => {
+    markCalls.push({ refs, info });
+    if (markFails) {
+      throw new Error('almacén caído');
+    }
+    return { marked: refs.filter((ref) => ref !== 'dead'), unknown: refs.filter((ref) => ref === 'dead') };
+  },
 });
 
 // --- Servidor MCP -------------------------------------------------------------
@@ -196,6 +205,7 @@ async function callOk(name, args) {
     'odoo_search_tasks',
     'odoo_create_task',
     'odoo_log_time',
+    'odoo_mark_commits',
     'odoo_get_hours',
   ]);
   for (const tool of list.result.tools) {
@@ -295,6 +305,55 @@ async function callOk(name, args) {
   );
   assert.ok(lineCall.params.vals_list[0].employee_id > 0, 'lleva el empleado resuelto');
   assert.deepEqual(changes, ['hours', 'tasks']);
+  assert.equal(markCalls.length, 0, 'sin commits no se marca nada');
+  assert.equal('commits_marked' in logged, false);
+
+  // Con commits: se marcan tras crear la línea, con los datos de esa línea.
+  const withCommits = await callOk('odoo_log_time', {
+    task_id: created.task.id,
+    hours: 2,
+    description: 'Con commits',
+    date: '2026-09-16',
+    commits: ['ABCDEF1', 'abcdef1', 'dead'],
+  });
+  assert.deepEqual(markCalls.at(-1), {
+    refs: ['abcdef1', 'dead'],
+    info: { taskId: created.task.id, taskName: created.task.name, hours: 2, day: '2026-09-16' },
+  });
+  assert.deepEqual(withCommits.commits_marked, ['abcdef1']);
+  assert.deepEqual(withCommits.commits_not_found, ['dead']);
+
+  // Si marcar falla, la línea ya existe: no es un error (o se duplicaría al reintentar).
+  markFails = true;
+  const lineCountBefore = odoo.received.filter((c) => c.model === 'account.analytic.line' && c.method === 'create').length;
+  const failedMark = await callOk('odoo_log_time', {
+    task_id: created.task.id,
+    hours: 1,
+    description: 'Marca fallida',
+    commits: ['1234567'],
+  });
+  markFails = false;
+  assert.equal(failedMark.created, true);
+  assert.deepEqual(failedMark.commits_marked, []);
+  assert.match(failedMark.commits_error, /almacén caído/);
+  assert.equal(
+    odoo.received.filter((c) => c.model === 'account.analytic.line' && c.method === 'create').length,
+    lineCountBefore + 1,
+  );
+
+  // Un hash mal formado se rechaza antes de crear nada en Odoo.
+  const badHash = await call('odoo_log_time', {
+    task_id: created.task.id,
+    hours: 1,
+    description: 'x',
+    commits: ['no-es-un-hash'],
+  });
+  assert.equal(badHash.isError, true);
+  assert.match(badHash.content[0].text, /commits/);
+  assert.equal(
+    odoo.received.filter((c) => c.model === 'account.analytic.line' && c.method === 'create').length,
+    lineCountBefore + 1,
+  );
 
   for (const [args, pattern] of [
     [{ task_id: created.task.id, hours: 0, description: 'x' }, /hours/],
@@ -304,6 +363,37 @@ async function callOk(name, args) {
     [{ task_id: 99999, hours: 1, description: 'x' }, /No existe/],
   ]) {
     const result = await call('odoo_log_time', args);
+    assert.equal(result.isError, true, JSON.stringify(args));
+    assert.match(result.content[0].text, pattern);
+  }
+
+  // Marcar commits a mano: no crea nada en Odoo.
+  const linesBeforeMark = odoo.received.filter((c) => c.model === 'account.analytic.line' && c.method === 'create').length;
+  const manual = await callOk('odoo_mark_commits', {
+    task_id: created.task.id,
+    commits: ['AAAA111', 'dead'],
+    date: '2026-09-10',
+  });
+  assert.deepEqual(markCalls.at(-1), {
+    refs: ['aaaa111', 'dead'],
+    info: { taskId: created.task.id, taskName: created.task.name, hours: 0, day: '2026-09-10' },
+  });
+  assert.deepEqual(manual.commits_marked, ['aaaa111']);
+  assert.deepEqual(manual.commits_not_found, ['dead']);
+  assert.equal(manual.task.id, created.task.id);
+  assert.equal(
+    odoo.received.filter((c) => c.model === 'account.analytic.line' && c.method === 'create').length,
+    linesBeforeMark,
+    'marcar no crea horas',
+  );
+  for (const [args, pattern] of [
+    [{ task_id: created.task.id, commits: [] }, /commit/],
+    [{ task_id: created.task.id, commits: ['xyz'] }, /commits/],
+    [{ task_id: 99999, commits: ['abcd'] }, /No existe/],
+    [{ task_id: created.task.id, commits: ['abcd'], hours: 0 }, /hours/],
+    [{ task_id: created.task.id, commits: ['abcd'], date: '2026-02-30' }, /date/],
+  ]) {
+    const result = await call('odoo_mark_commits', args);
     assert.equal(result.isError, true, JSON.stringify(args));
     assert.match(result.content[0].text, pattern);
   }
@@ -335,4 +425,4 @@ assert.equal(plainTextToHtml('a & b'), '<p>a &amp; b</p>');
 mcp.close();
 odoo.server.close();
 fs.rmSync(TMP, { recursive: true, force: true });
-console.log('✅ mcp: protocolo, seguridad y las seis herramientas verificados contra el Odoo simulado.');
+console.log('✅ mcp: protocolo, seguridad y las siete herramientas verificados contra el Odoo simulado.');

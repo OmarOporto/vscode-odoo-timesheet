@@ -1,8 +1,8 @@
 {
   "name": "odoo-timesheet",
-  "displayName": "Odoo Timesheet 0.4.1",
+  "displayName": "Odoo Timesheet 0.4.2",
   "description": "Convierte tus commits diarios en líneas de horas en Odoo, sin salir de VS Code.",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "publisher": "BlueSentinel",
   "private": true,
   "license": "MIT",
@@ -33,7 +33,7 @@
       "activitybar": [
         {
           "id": "odooTimesheet",
-          "title": "Odoo Timesheet 0.4.1",
+          "title": "Odoo Timesheet 0.4.2",
           "icon": "media/odoo.svg"
         }
       ]
